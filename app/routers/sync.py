@@ -165,12 +165,14 @@ async def sync_featured_categories() -> JSONResponse:
         )
     sync_state = db.mark_featured_categories_synced()
     log.info(
-        "synced featured categories counts=%s",
+        "synced featured categories counts=%s featured_episodes=%d",
         {key: len(value) for key, value in payload["categories"].items()},
+        len(payload["featured_episodes"]),
     )
     return JSONResponse({
         "ok": True,
         "categories": payload["categories"],
+        "featured_episodes": payload["featured_episodes"],
         "business_response": business_response,
         "sync_state": sync_state,
     })

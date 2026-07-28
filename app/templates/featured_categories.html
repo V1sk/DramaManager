@@ -5,7 +5,7 @@
 <header class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-6 pb-4 border-b border-outline-variant">
     <div>
         <h1 class="text-headline-lg text-on-surface">运营分类</h1>
-        <p class="text-body-md text-on-surface-variant mt-1">人工编排客户端固定分类：推荐、最新、最热、独家。按住剧目右侧排序图标即可实时拖动排序。</p>
+        <p class="text-body-md text-on-surface-variant mt-1">人工编排推荐、最新、最热、独家，以及跨剧挑选的高光精选集。按住右侧排序图标即可实时拖动排序。</p>
     </div>
     <button id="sync-featured-btn"
             class="btn {% if featured_sync_dirty %}btn-primary{% else %}btn-secondary{% endif %}"
@@ -79,6 +79,69 @@
         {% endif %}
     </section>
     {% endfor %}
+
+    <section class="bg-surface-container-high border border-outline-variant rounded-lg overflow-hidden xl:col-span-2" data-category-section="featured-episodes" data-featured-episode-section>
+        <div class="px-4 py-3 border-b border-outline-variant bg-surface-container flex items-center justify-between gap-3">
+            <div>
+                <h2 class="text-headline-sm flex items-center gap-2">
+                    <span class="material-symbols-outlined text-tertiary text-[18px]">auto_awesome</span>
+                    精选
+                    <span class="meta font-normal">{{ featured_episodes|length }} 集</span>
+                </h2>
+                <p class="meta mt-0.5">从不同剧中挑选高光单集，用于客户端引流展示</p>
+            </div>
+            <button class="btn btn-sm btn-secondary" data-action="manage-featured-episodes">
+                <span class="material-symbols-outlined text-[16px]">playlist_add</span>添加 / 管理
+            </button>
+        </div>
+
+        {% if featured_episodes %}
+        <div class="divide-y divide-outline-variant relative" data-sort-list="featured-episodes">
+            {% for episode in featured_episodes %}
+            {% set episode_key = episode.drama_slug ~ ':' ~ episode.ep_number %}
+            <article class="flex items-center gap-3 p-3 relative transition-colors duration-150"
+                     data-sort-item data-slug="{{ episode_key }}"
+                     data-drama-slug="{{ episode.drama_slug }}" data-ep-number="{{ episode.ep_number }}">
+                <span class="w-6 text-center text-label-caps text-on-surface-variant/60" data-sort-position>{{ loop.index }}</span>
+                {% if episode.cover_url %}
+                <img class="w-20 aspect-video object-cover rounded-md bg-surface-container-lowest border border-outline-variant"
+                     src="{{ episode.cover_url|e }}?t={{ episode.updated_at }}" alt="">
+                {% else %}
+                <div class="w-20 aspect-video rounded-md bg-surface-container-lowest border border-outline-variant flex items-center justify-center text-on-surface-variant/50">
+                    <span class="material-symbols-outlined text-[18px]">movie</span>
+                </div>
+                {% endif %}
+                <div class="min-w-0 flex-1">
+                    <a href="/admin/dramas/{{ episode.drama_slug|e }}/episodes/{{ episode.ep_number }}"
+                       class="text-body-md font-semibold text-on-surface hover:text-secondary truncate block">
+                        {{ episode.drama_name|e }} · 第 {{ episode.ep_number }} 集
+                    </a>
+                    <div class="mt-0.5 text-[11px] text-on-surface-variant/70 mono truncate">{{ episode.episode_id }}</div>
+                </div>
+                <div class="flex items-center gap-1">
+                    <button type="button"
+                            class="btn btn-xs btn-ghost cursor-grab active:cursor-grabbing touch-none select-none text-on-surface-variant"
+                            data-drag-handle data-category="featured-episodes" data-slug="{{ episode_key }}"
+                            aria-label="调整《{{ episode.drama_name|e }}》第 {{ episode.ep_number }} 集的排序"
+                            title="按住上下拖动排序；聚焦后可按 ↑ / ↓ 调整">
+                        <span class="material-symbols-outlined text-[18px] pointer-events-none">drag_indicator</span>
+                    </button>
+                    <button class="btn btn-xs btn-ghost text-status-danger"
+                            data-action="remove-featured-episode" data-episode-key="{{ episode_key }}"
+                            title="从精选移除">
+                        <span class="material-symbols-outlined text-[16px]">remove_circle</span>
+                    </button>
+                </div>
+            </article>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="p-8 text-center text-on-surface-variant">
+            <span class="material-symbols-outlined text-[32px] opacity-60">auto_awesome</span>
+            <p class="mt-2 text-body-sm">暂无精选集，点击“添加 / 管理”从不同剧中挑选高光单集</p>
+        </div>
+        {% endif %}
+    </section>
 </div>
 
 <div id="drama-picker-modal" class="fixed inset-0 z-[60] hidden">
@@ -112,6 +175,36 @@
         </div>
     </div>
 </div>
+
+<div id="episode-picker-modal" class="fixed inset-0 z-[60] hidden" data-featured-episode-picker>
+    <div class="absolute inset-0 bg-black/60" data-episode-picker-close></div>
+    <div class="absolute inset-x-0 top-[5vh] mx-auto max-w-3xl px-4">
+        <div class="bg-surface-container-high border border-outline-variant rounded-lg shadow-xl flex flex-col max-h-[90vh]">
+            <div class="flex items-center justify-between px-4 py-3 border-b border-outline-variant">
+                <div>
+                    <h3 class="text-headline-sm">选择精选集</h3>
+                    <p class="meta mt-0.5">展开剧目后勾选具体集；可跨剧选择，新加入的集排在当前列表末尾。</p>
+                </div>
+                <button class="btn btn-sm btn-ghost" data-episode-picker-close title="关闭">
+                    <span class="material-symbols-outlined text-[18px]">close</span>
+                </button>
+            </div>
+            <div class="p-3 border-b border-outline-variant">
+                <input id="episode-picker-search" type="search" class="w-full" placeholder="搜索剧名或 slug">
+            </div>
+            <div id="episode-picker-list" class="flex-1 overflow-auto overscroll-contain p-2 min-h-[320px]"></div>
+            <div class="flex items-center justify-between gap-3 px-4 py-3 border-t border-outline-variant">
+                <span id="episode-picker-count" class="meta"></span>
+                <div class="flex items-center gap-2">
+                    <button class="btn btn-sm btn-ghost" data-episode-picker-close>取消</button>
+                    <button id="episode-picker-save" class="btn btn-sm btn-primary">
+                        <span class="material-symbols-outlined text-[16px]">save</span>保存选择
+                    </button>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -124,15 +217,34 @@ const CATEGORY_STATE = Object.fromEntries(CATEGORY_ORDER.map(cat => [
     ({{ groups | tojson }}[cat] || []).map(d => d.slug),
 ]));
 const ALL_DRAMAS = {{ dramas | tojson }};
+const EPISODE_PICKER_DRAMAS = {{ episode_picker_dramas | tojson }};
+let FEATURED_EPISODE_STATE = ({{ featured_episodes | tojson }}).map(episode => episodeKey(episode.drama_slug, episode.ep_number));
 
 const pickerModal = document.getElementById('drama-picker-modal');
 const pickerList = document.getElementById('picker-list');
 const pickerSearch = document.getElementById('picker-search');
 const pickerCount = document.getElementById('picker-count');
 const syncFeaturedBtn = document.getElementById('sync-featured-btn');
+const episodePickerModal = document.getElementById('episode-picker-modal');
+const episodePickerList = document.getElementById('episode-picker-list');
+const episodePickerSearch = document.getElementById('episode-picker-search');
+const episodePickerCount = document.getElementById('episode-picker-count');
 let pickerCategory = null;
 let pickerSelection = new Set();
 let visiblePickerSlugs = [];
+let episodePickerSelection = new Set();
+
+function episodeKey(dramaSlug, epNumber) {
+    return `${dramaSlug}:${epNumber}`;
+}
+
+function episodeRef(key) {
+    const separator = key.lastIndexOf(':');
+    return {
+        drama_slug: key.slice(0, separator),
+        ep_number: Number(key.slice(separator + 1)),
+    };
+}
 
 function filteredDramas() {
     const q = pickerSearch.value.trim().toLowerCase();
@@ -175,6 +287,71 @@ function closePicker() {
     pickerCategory = null;
 }
 
+function filteredEpisodePickerDramas() {
+    const q = episodePickerSearch.value.trim().toLowerCase();
+    return EPISODE_PICKER_DRAMAS.filter(drama => (
+        !q || drama.slug.toLowerCase().includes(q) || (drama.name || '').toLowerCase().includes(q)
+    ));
+}
+
+function renderEpisodePicker() {
+    const dramas = filteredEpisodePickerDramas();
+    if (!dramas.length) {
+        episodePickerList.innerHTML = '<div class="meta text-center py-12">没有包含可选剧集的匹配剧目</div>';
+    } else {
+        episodePickerList.innerHTML = dramas.map(drama => {
+            const selectedCount = drama.episodes.filter(episode => (
+                episodePickerSelection.has(episodeKey(drama.slug, episode.ep_number))
+            )).length;
+            const episodeRows = drama.episodes.map(episode => {
+                const key = episodeKey(drama.slug, episode.ep_number);
+                const checked = episodePickerSelection.has(key);
+                return `
+                    <label class="flex items-center gap-3 rounded-md px-3 py-2 hover:bg-surface-container cursor-pointer">
+                        <input type="checkbox" class="picker-episode" value="${escapeHtml(key)}" ${checked ? 'checked' : ''}>
+                        ${episode.cover_url ? `
+                            <img class="w-16 aspect-video object-cover rounded bg-surface-container-lowest border border-outline-variant"
+                                 src="${escapeHtml(episode.cover_url)}?t=${escapeHtml(episode.updated_at || '')}" alt="">` : `
+                            <span class="w-16 aspect-video rounded bg-surface-container-lowest border border-outline-variant flex items-center justify-center">
+                                <span class="material-symbols-outlined text-[16px] text-on-surface-variant/60">movie</span>
+                            </span>`}
+                        <span class="min-w-0 flex-1">
+                            <span class="block text-body-md text-on-surface">第 ${episode.ep_number} 集</span>
+                            <span class="block text-[11px] text-on-surface-variant/70 mono truncate">${escapeHtml(episode.episode_id)}</span>
+                        </span>
+                    </label>`;
+            }).join('');
+            return `
+                <details class="rounded-md border border-outline-variant mb-2 bg-surface-container-lowest" ${selectedCount ? 'open' : ''} data-episode-drama="${escapeHtml(drama.slug)}">
+                    <summary class="cursor-pointer select-none px-3 py-3 flex items-center gap-3">
+                        <span class="material-symbols-outlined text-[18px] text-on-surface-variant">expand_more</span>
+                        <span class="min-w-0 flex-1">
+                            <span class="block text-body-md font-semibold text-on-surface truncate">${escapeHtml(drama.name || drama.slug)}</span>
+                            <span class="block text-[11px] text-on-surface-variant/70 mono truncate">${escapeHtml(drama.slug)}</span>
+                        </span>
+                        <span class="meta">已选 ${selectedCount} / ${drama.episodes.length} 集</span>
+                    </summary>
+                    <div class="border-t border-outline-variant p-1" data-episode-options>${episodeRows}</div>
+                </details>`;
+        }).join('');
+    }
+    episodePickerCount.textContent = `已选择 ${episodePickerSelection.size} 集`;
+}
+
+function openEpisodePicker() {
+    episodePickerSelection = new Set(FEATURED_EPISODE_STATE);
+    episodePickerSearch.value = '';
+    renderEpisodePicker();
+    episodePickerModal.classList.remove('hidden');
+    document.body.style.overflow = 'hidden';
+    setTimeout(() => episodePickerSearch.focus(), 0);
+}
+
+function closeEpisodePicker() {
+    episodePickerModal.classList.add('hidden');
+    document.body.style.overflow = '';
+}
+
 function markFeaturedSyncDirty() {
     syncFeaturedBtn.dataset.dirty = 'true';
     syncFeaturedBtn.classList.remove('btn-secondary');
@@ -190,6 +367,27 @@ async function persistCategory(category, slugs, trigger, {reload = true, success
         });
         CATEGORY_STATE[category] = result.body.drama_slugs;
         flash(successMessage || `「${CATEGORY_LABELS[category]}」已保存`, 'info');
+        if (reload) location.reload();
+        else {
+            markFeaturedSyncDirty();
+            if (trigger) trigger.disabled = false;
+        }
+        return true;
+    } catch (e) {
+        flash(`保存失败：${e.body?.detail || e}`, 'error');
+        if (trigger) trigger.disabled = false;
+        return false;
+    }
+}
+
+async function persistFeaturedEpisodes(keys, trigger, {reload = true, successMessage = null} = {}) {
+    if (trigger) trigger.disabled = true;
+    try {
+        const result = await fetchJSON('/admin/featured-episodes', {
+            method: 'PUT', body: {episodes: keys.map(episodeRef)},
+        });
+        FEATURED_EPISODE_STATE = result.body.episodes.map(ref => episodeKey(ref.drama_slug, ref.ep_number));
+        flash(successMessage || '「精选」已保存', 'info');
         if (reload) location.reload();
         else {
             markFeaturedSyncDirty();
@@ -270,10 +468,15 @@ async function persistSortOrder(sortList, category, previousOrder, trigger) {
     if (sameOrder(previousOrder, nextOrder)) return true;
 
     setSortDisabled(category, true);
-    const saved = await persistCategory(category, nextOrder, trigger, {
-        reload: false,
-        successMessage: `「${CATEGORY_LABELS[category]}」排序已保存`,
-    });
+    const saved = category === 'featured-episodes'
+        ? await persistFeaturedEpisodes(nextOrder, trigger, {
+            reload: false,
+            successMessage: '「精选」排序已保存',
+        })
+        : await persistCategory(category, nextOrder, trigger, {
+            reload: false,
+            successMessage: `「${CATEGORY_LABELS[category]}」排序已保存`,
+        });
     if (!saved) restoreSortOrder(sortList, previousOrder);
     setSortDisabled(category, false);
     return saved;
@@ -379,6 +582,15 @@ document.addEventListener('click', (ev) => {
     if (!btn) return;
     const category = btn.dataset.category;
     const action = btn.dataset.action;
+    if (action === 'manage-featured-episodes') {
+        openEpisodePicker();
+        return;
+    }
+    if (action === 'remove-featured-episode') {
+        const next = FEATURED_EPISODE_STATE.filter(key => key !== btn.dataset.episodeKey);
+        void persistFeaturedEpisodes(next, btn);
+        return;
+    }
     if (action === 'manage') {
         openPicker(category);
         return;
@@ -417,8 +629,30 @@ document.getElementById('picker-save').addEventListener('click', (ev) => {
     persistCategory(pickerCategory, [...existing, ...added], ev.currentTarget);
 });
 document.querySelectorAll('[data-picker-close]').forEach(el => el.addEventListener('click', closePicker));
+episodePickerList.addEventListener('change', ev => {
+    if (!ev.target.matches('.picker-episode')) return;
+    if (ev.target.checked) episodePickerSelection.add(ev.target.value);
+    else episodePickerSelection.delete(ev.target.value);
+    episodePickerCount.textContent = `已选择 ${episodePickerSelection.size} 集`;
+    const details = ev.target.closest('[data-episode-drama]');
+    const selectedCount = details?.querySelectorAll('.picker-episode:checked').length || 0;
+    const totalCount = details?.querySelectorAll('.picker-episode').length || 0;
+    const count = details?.querySelector('summary .meta');
+    if (count) count.textContent = `已选 ${selectedCount} / ${totalCount} 集`;
+});
+episodePickerSearch.addEventListener('input', renderEpisodePicker);
+document.getElementById('episode-picker-save').addEventListener('click', ev => {
+    const existing = FEATURED_EPISODE_STATE.filter(key => episodePickerSelection.has(key));
+    const existingSet = new Set(existing);
+    const added = EPISODE_PICKER_DRAMAS.flatMap(drama => (
+        drama.episodes.map(episode => episodeKey(drama.slug, episode.ep_number))
+    )).filter(key => episodePickerSelection.has(key) && !existingSet.has(key));
+    void persistFeaturedEpisodes([...existing, ...added], ev.currentTarget);
+});
+document.querySelectorAll('[data-episode-picker-close]').forEach(el => el.addEventListener('click', closeEpisodePicker));
 document.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && !pickerModal.classList.contains('hidden')) closePicker();
+    if (ev.key === 'Escape' && !episodePickerModal.classList.contains('hidden')) closeEpisodePicker();
 });
 
 syncFeaturedBtn.addEventListener('click', async () => {

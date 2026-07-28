@@ -55,8 +55,10 @@ async def admin_drama_new_page(request: Request) -> HTMLResponse:
 
 @router.get("/admin/featured-categories", response_class=HTMLResponse)
 async def admin_featured_categories_page(request: Request) -> HTMLResponse:
-    """Operations editor for the fixed client-facing drama categories."""
+    """Operations editor for fixed drama categories and featured episodes."""
     groups = db.list_featured_category_overview()
+    featured_episodes = db.list_featured_episode_overview()
+    episode_picker_dramas = db.list_featured_episode_picker_dramas()
     sync_state = db.get_featured_category_sync_state()
     return _TEMPLATES.TemplateResponse(
         request,
@@ -66,6 +68,8 @@ async def admin_featured_categories_page(request: Request) -> HTMLResponse:
             "category_labels": db.FEATURED_CATEGORY_LABELS,
             "category_order": db.FEATURED_CATEGORIES,
             "dramas": db.list_dramas_for_homepage(),
+            "featured_episodes": featured_episodes,
+            "episode_picker_dramas": episode_picker_dramas,
             "sync_enabled": bool(settings.business_sync_base_url),
             "featured_sync_dirty": sync_state["is_dirty"],
             "nav_active": "featured",
@@ -81,6 +85,8 @@ async def admin_featured_categories_json() -> JSONResponse:
         "category_labels": db.FEATURED_CATEGORY_LABELS,
         "categories": groups,
         "dramas": db.list_dramas_for_homepage(),
+        "featured_episodes": db.list_featured_episode_overview(),
+        "episode_picker_dramas": db.list_featured_episode_picker_dramas(),
         "sync_state": db.get_featured_category_sync_state(),
     })
 
@@ -115,6 +121,31 @@ async def admin_replace_featured_category(
         "category": category,
         "drama_slugs": stored,
         "dramas": db.list_featured_category_overview()[category],
+    })
+
+
+@router.put("/admin/featured-episodes")
+async def admin_replace_featured_episodes(
+    payload: dict = Body(...),
+) -> JSONResponse:
+    if not isinstance(payload, dict) or set(payload) != {"episodes"}:
+        raise HTTPException(
+            status_code=400,
+            detail="body must be a JSON object containing only episodes",
+        )
+    episode_refs = payload["episodes"]
+    if not isinstance(episode_refs, list):
+        raise HTTPException(status_code=400, detail="episodes must be an array")
+    try:
+        stored = db.replace_featured_episodes(episode_refs)
+    except db.EpisodeNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except db.DramaValidationError as e:
+        raise HTTPException(status_code=400, detail=f"{e.field}: {e}")
+    log.info("replaced featured episodes members=%s", stored)
+    return JSONResponse({
+        "episodes": stored,
+        "featured_episodes": db.list_featured_episode_overview(),
     })
 
 

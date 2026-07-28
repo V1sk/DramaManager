@@ -3,7 +3,6 @@
 ## Purpose
 
 定义后台对推荐、最新、最热、独家四个固定运营分类的有序编排、独立发布状态和业务服务器同步行为，确保运营人员能够选剧、移除、拖拽排序，并以完整有序快照安全发布到业务服务器。
-
 ## Requirements
 ### Requirement: fixed featured categories are ordered collections
 
@@ -70,7 +69,7 @@ The existing `PUT /admin/dramas/{slug}/featured-categories` endpoint SHALL conti
 
 ### Requirement: featured category operations page
 
-`GET /admin/featured-categories` SHALL render four category modules. Each module SHALL expose a control that opens a modal listing every drama with the category's current members selected. Operators SHALL be able to select or deselect dramas, save the selection, remove an individual drama directly, and reorder members through a dedicated drag handle. While the handle is dragged vertically, the list SHALL reflect the prospective order in real time, and cards SHALL animate smoothly between exchanged positions unless the user prefers reduced motion. The final order SHALL be persisted when the handle is released. The drag handle SHALL also provide a keyboard-accessible ordering mechanism. A failed reorder save SHALL restore the previously persisted order.
+`GET /admin/featured-categories` SHALL render four drama category modules and one featured episode module. Each drama category module SHALL expose a control that opens a modal listing every drama with the category's current members selected. The featured episode module SHALL use its hierarchical picker defined by the featured-episode-curation capability. Operators SHALL be able to select or deselect members, save the selection, remove an individual member directly, and reorder members through a dedicated drag handle. While the handle is dragged vertically, the list SHALL reflect the prospective order in real time, and cards SHALL animate smoothly between exchanged positions unless the user prefers reduced motion. The final order SHALL be persisted when the handle is released. The drag handle SHALL also provide a keyboard-accessible ordering mechanism. A failed reorder save SHALL restore the previously persisted order.
 
 #### Scenario: operator selects dramas in modal then drags to sort them
 - **GIVEN** the operator opens the 推荐 module's drama picker
@@ -114,21 +113,26 @@ The existing `PUT /admin/dramas/{slug}/featured-categories` endpoint SHALL conti
 - **WHEN** the operator clicks remove on `a`
 - **THEN** 最新 is persisted as `[b]`
 
+#### Scenario: featured episode module appears after drama categories
+- **WHEN** the operator opens the operations page
+- **THEN** the page renders 推荐、最新、最热、独家 and 精选 modules
+- **AND** the 精选 module uses episode counts and episode-level controls
+
 ### Requirement: featured category sync button reflects unsynced changes
 
-The service SHALL persist whether the featured-category snapshot has actual local changes since its last successful dedicated sync. A category mutation that changes ordered membership, or physical deletion of a categorized drama, SHALL mark the snapshot dirty. Replacing a category or a drama's memberships with an identical effective value SHALL preserve the current clean state. A successful dedicated sync SHALL mark it clean; a failed sync SHALL leave it dirty.
+The service SHALL persist whether the complete operations snapshot has actual local changes since its last successful dedicated sync. A drama-category mutation, a featured-episode mutation, physical deletion of a categorized drama, or deletion of a selected episode SHALL mark the snapshot dirty. Replacing a category, a drama's memberships, or the featured episode list with an identical effective value SHALL preserve the current clean state. A successful dedicated sync SHALL mark it clean; a failed sync SHALL leave it dirty.
 
 The operations page SHALL render the “同步运营分类” button with its primary highlighted style only while this state is dirty. While clean, the button SHALL use a non-highlighted secondary style and SHALL remain available for an explicit repeat sync when business sync is configured.
 
 #### Scenario: actual edit highlights the sync action
-- **GIVEN** the featured-category snapshot is clean
-- **WHEN** an operator adds, removes, or reorders a drama
+- **GIVEN** the operations snapshot is clean
+- **WHEN** an operator adds, removes, or reorders a drama or featured episode
 - **THEN** the snapshot becomes dirty
 - **AND** the operations page renders the sync button highlighted
 
 #### Scenario: identical replacement does not highlight
-- **GIVEN** the snapshot is clean and 推荐 is `[a, b]`
-- **WHEN** an operator saves 推荐 as `[a, b]` again
+- **GIVEN** the snapshot is clean and 精选 is `[a/1, b/2]`
+- **WHEN** an operator saves 精选 as `[a/1, b/2]` again
 - **THEN** the snapshot remains clean
 - **AND** the sync button remains non-highlighted
 

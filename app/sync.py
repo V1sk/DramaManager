@@ -198,6 +198,7 @@ def build_featured_categories_payload() -> dict:
             category: db.list_featured_category_slugs(category)
             for category in db.FEATURED_CATEGORIES
         },
+        "featured_episodes": db.list_featured_episode_refs(),
     }
 
 

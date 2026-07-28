@@ -148,6 +148,21 @@ CREATE TABLE IF NOT EXISTS episodes (
   FOREIGN KEY (drama_slug) REFERENCES dramas(slug) ON DELETE RESTRICT
 );
 
+-- One global operator-curated episode collection. The composite foreign key
+-- keeps references aligned with the same identity used by admin/API routes;
+-- deleting an episode cascades its featured membership automatically.
+CREATE TABLE IF NOT EXISTS featured_episodes (
+  drama_slug  TEXT    NOT NULL,
+  ep_number   INTEGER NOT NULL CHECK(ep_number > 0),
+  sort_order  INTEGER NOT NULL CHECK(sort_order >= 0),
+  updated_at  TEXT    NOT NULL,
+  PRIMARY KEY (drama_slug, ep_number),
+  FOREIGN KEY (drama_slug, ep_number)
+    REFERENCES episodes(drama_slug, ep_number) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_featured_episode_order
+  ON featured_episodes(sort_order);
+
 -- reupload-versioning: append-only history of episode uploads. Each
 -- (episode_id, version) recorded with timestamp, source filename, and the
 -- operator who triggered it. Cascades on episode deletion.
@@ -305,6 +320,10 @@ class TagDefaultTranslationProtectedError(Exception):
 class DramaNotFoundError(Exception):
     """Raised when an operation targets an unknown drama slug (used by tag/actor
     junction-table writes)."""
+
+
+class EpisodeNotFoundError(Exception):
+    """Raised when an operation targets an unknown episode reference."""
 
 
 class DramaDefaultLangNotCoveredError(Exception):
@@ -558,9 +577,14 @@ def _ensure_featured_category_sync_state(conn: sqlite3.Connection) -> None:
     ).fetchone()
     if exists:
         return
-    has_members = conn.execute(
-        "SELECT 1 FROM drama_featured_categories LIMIT 1"
-    ).fetchone() is not None
+    has_members = (
+        conn.execute(
+            "SELECT 1 FROM drama_featured_categories LIMIT 1"
+        ).fetchone() is not None
+        or conn.execute(
+            "SELECT 1 FROM featured_episodes LIMIT 1"
+        ).fetchone() is not None
+    )
     conn.execute(
         "INSERT INTO featured_category_sync_state"
         "(id, is_dirty, updated_at, last_synced_at) VALUES (1, ?, ?, NULL)",
@@ -1692,10 +1716,22 @@ def list_ready_dramas() -> list[dict]:
 def delete_by_slug_ep(drama_slug: str, ep_number: int) -> bool:
     """删除 (drama_slug, ep_number) 对应的一行，返回是否真的删了（行存在则 True）。"""
     with _connect() as conn:
-        cur = conn.execute(
-            "DELETE FROM episodes WHERE drama_slug=? AND ep_number=?",
-            (drama_slug, ep_number),
-        )
+        was_featured = _is_featured_episode(conn, drama_slug, ep_number)
+        conn.execute("BEGIN")
+        try:
+            cur = conn.execute(
+                "DELETE FROM episodes WHERE drama_slug=? AND ep_number=?",
+                (drama_slug, ep_number),
+            )
+            if (cur.rowcount or 0) > 0 and was_featured:
+                _mark_featured_categories_dirty(conn, _now_iso())
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         return (cur.rowcount or 0) > 0
 
 
@@ -2231,6 +2267,196 @@ def list_featured_category_overview() -> dict[str, list[dict]]:
 
 
 # ---------------------------------------------------------------------------
+# featured episodes (精选集)
+# ---------------------------------------------------------------------------
+
+
+def _normalize_featured_episode_refs(episode_refs: list[dict]) -> list[dict]:
+    """Validate, normalize, and de-duplicate composite episode references."""
+    seen: set[tuple[str, int]] = set()
+    normalized: list[dict] = []
+    for index, raw in enumerate(episode_refs):
+        if not isinstance(raw, dict) or set(raw) != {"drama_slug", "ep_number"}:
+            raise DramaValidationError(
+                "episodes",
+                f"episodes[{index}] must contain only drama_slug and ep_number",
+            )
+        slug = raw["drama_slug"]
+        if not isinstance(slug, str) or not _SLUG_RE.match(slug):
+            raise DramaValidationError(
+                "episodes", f"episodes[{index}].drama_slug is invalid",
+            )
+        ep_number = raw["ep_number"]
+        if isinstance(ep_number, bool) or not isinstance(ep_number, int) or ep_number < 1:
+            raise DramaValidationError(
+                "episodes", f"episodes[{index}].ep_number must be a positive integer",
+            )
+        key = (slug, ep_number)
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append({"drama_slug": slug, "ep_number": ep_number})
+    return normalized
+
+
+def _is_featured_episode(
+    conn: sqlite3.Connection,
+    drama_slug: str,
+    ep_number: int,
+) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM featured_episodes "
+        "WHERE drama_slug=? AND ep_number=? LIMIT 1",
+        (drama_slug, ep_number),
+    ).fetchone() is not None
+
+
+def _remove_featured_episode(
+    conn: sqlite3.Connection,
+    drama_slug: str,
+    ep_number: int,
+    updated_at: str,
+) -> bool:
+    cur = conn.execute(
+        "DELETE FROM featured_episodes WHERE drama_slug=? AND ep_number=?",
+        (drama_slug, ep_number),
+    )
+    removed = (cur.rowcount or 0) > 0
+    if removed:
+        _mark_featured_categories_dirty(conn, updated_at)
+    return removed
+
+
+def replace_featured_episodes(episode_refs: list[dict]) -> list[dict]:
+    """Atomically replace the global featured-episode collection.
+
+    Only locally playable rows may be newly published through operations:
+    every reference must currently be `ready` and not `pending_delete`.
+    """
+    normalized = _normalize_featured_episode_refs(episode_refs)
+    now = _now_iso()
+    with _connect() as conn:
+        conn.execute("BEGIN")
+        try:
+            for ref in normalized:
+                row = conn.execute(
+                    "SELECT status, sync_status FROM episodes "
+                    "WHERE drama_slug=? AND ep_number=?",
+                    (ref["drama_slug"], ref["ep_number"]),
+                ).fetchone()
+                if row is None:
+                    raise EpisodeNotFoundError(
+                        f"episode '{ref['drama_slug']}/{ref['ep_number']}' not found"
+                    )
+                if row["status"] != "ready" or row["sync_status"] == "pending_delete":
+                    raise DramaValidationError(
+                        "episodes",
+                        f"episode '{ref['drama_slug']}/{ref['ep_number']}' is not selectable",
+                    )
+
+            current_rows = conn.execute(
+                "SELECT drama_slug, ep_number FROM featured_episodes "
+                "ORDER BY sort_order ASC, drama_slug ASC, ep_number ASC"
+            ).fetchall()
+            current = [
+                {"drama_slug": row["drama_slug"], "ep_number": row["ep_number"]}
+                for row in current_rows
+            ]
+            if current == normalized:
+                conn.execute("COMMIT")
+                return normalized
+
+            conn.execute("DELETE FROM featured_episodes")
+            for sort_order, ref in enumerate(normalized):
+                conn.execute(
+                    "INSERT INTO featured_episodes"
+                    "(drama_slug, ep_number, sort_order, updated_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (ref["drama_slug"], ref["ep_number"], sort_order, now),
+                )
+            _mark_featured_categories_dirty(conn, now)
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
+    return normalized
+
+
+def list_featured_episode_refs() -> list[dict]:
+    """Return the authoritative sync references in operator-defined order."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT drama_slug, ep_number FROM featured_episodes "
+            "ORDER BY sort_order ASC, drama_slug ASC, ep_number ASC"
+        ).fetchall()
+    return [
+        {"drama_slug": row["drama_slug"], "ep_number": row["ep_number"]}
+        for row in rows
+    ]
+
+
+def list_featured_episode_overview() -> list[dict]:
+    """Selected episode cards with drama labels and playable media metadata."""
+    sql = """
+      SELECT
+        e.drama_slug,
+        COALESCE(dn.value, e.drama_slug) AS drama_name,
+        e.ep_number,
+        e.episode_id,
+        e.status,
+        e.sync_status,
+        e.cover_url,
+        e.play_url,
+        e.upload_version,
+        e.updated_at
+      FROM featured_episodes fe
+      INNER JOIN episodes e
+        ON e.drama_slug=fe.drama_slug AND e.ep_number=fe.ep_number
+      INNER JOIN dramas d ON d.slug=e.drama_slug
+      LEFT JOIN translations dn
+        ON dn.entity_type='drama' AND dn.entity_id=d.slug
+       AND dn.lang_code=d.default_lang AND dn.field='name'
+      ORDER BY fe.sort_order ASC, e.drama_slug ASC, e.ep_number ASC
+    """
+    with _connect() as conn:
+        rows = conn.execute(sql).fetchall()
+    return [_apply_default_ladder(dict(row)) for row in rows]
+
+
+def list_featured_episode_picker_dramas() -> list[dict]:
+    """Ready, non-deleting episodes grouped in homepage drama display order."""
+    episodes_sql = """
+      SELECT drama_slug, ep_number, episode_id, cover_url, play_url,
+             upload_version, updated_at
+        FROM episodes
+       WHERE status='ready' AND sync_status != 'pending_delete'
+       ORDER BY drama_slug ASC, ep_number ASC
+    """
+    with _connect() as conn:
+        episode_rows = conn.execute(episodes_sql).fetchall()
+    by_drama: dict[str, list[dict]] = {}
+    for row in episode_rows:
+        item = _apply_default_ladder(dict(row))
+        by_drama.setdefault(item["drama_slug"], []).append(item)
+
+    groups: list[dict] = []
+    for drama in list_dramas_for_homepage():
+        episodes = by_drama.get(drama["slug"], [])
+        if not episodes:
+            continue
+        groups.append({
+            "slug": drama["slug"],
+            "name": drama["name"] or drama["slug"],
+            "poster_url": drama["poster_url"],
+            "episodes": episodes,
+        })
+    return groups
+
+
+# ---------------------------------------------------------------------------
 # actors CRUD + drama-actor junction (actor-library)
 # ---------------------------------------------------------------------------
 
@@ -2623,18 +2849,29 @@ def set_episode_sync_status(
         raise ValueError(f"invalid sync_status: {status!r}")
     now = _now_iso()
     with _connect() as conn:
-        if last_synced_at is not None:
-            conn.execute(
-                "UPDATE episodes SET sync_status=?, sync_error=?, last_synced_at=?, "
-                "updated_at=? WHERE drama_slug=? AND ep_number=?",
-                (status, error, last_synced_at, now, slug, ep_number),
-            )
-        else:
-            conn.execute(
-                "UPDATE episodes SET sync_status=?, sync_error=?, updated_at=? "
-                "WHERE drama_slug=? AND ep_number=?",
-                (status, error, now, slug, ep_number),
-            )
+        conn.execute("BEGIN")
+        try:
+            if last_synced_at is not None:
+                conn.execute(
+                    "UPDATE episodes SET sync_status=?, sync_error=?, last_synced_at=?, "
+                    "updated_at=? WHERE drama_slug=? AND ep_number=?",
+                    (status, error, last_synced_at, now, slug, ep_number),
+                )
+            else:
+                conn.execute(
+                    "UPDATE episodes SET sync_status=?, sync_error=?, updated_at=? "
+                    "WHERE drama_slug=? AND ep_number=?",
+                    (status, error, now, slug, ep_number),
+                )
+            if status == "pending_delete":
+                _remove_featured_episode(conn, slug, ep_number, now)
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
 
 
 def mark_drama_dirty(slug: str) -> None:
@@ -2771,10 +3008,22 @@ def physical_delete_episode(slug: str, ep_number: int) -> bool:
     via FK). Only the sync worker calls this, after a successful delete-sync.
     """
     with _connect() as conn:
-        cur = conn.execute(
-            "DELETE FROM episodes WHERE drama_slug=? AND ep_number=?",
-            (slug, ep_number),
-        )
+        was_featured = _is_featured_episode(conn, slug, ep_number)
+        conn.execute("BEGIN")
+        try:
+            cur = conn.execute(
+                "DELETE FROM episodes WHERE drama_slug=? AND ep_number=?",
+                (slug, ep_number),
+            )
+            if (cur.rowcount or 0) > 0 and was_featured:
+                _mark_featured_categories_dirty(conn, _now_iso())
+            conn.execute("COMMIT")
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         return (cur.rowcount or 0) > 0
 
 

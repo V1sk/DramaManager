@@ -157,6 +157,7 @@ def test_featured_snapshot_is_dedicated_from_drama_payload(tmp_path):
             "hot": [],
             "exclusive": ["a"],
         },
+        "featured_episodes": [],
     }
 
 
@@ -290,5 +291,6 @@ def test_featured_sync_route_calls_dedicated_business_endpoint(tmp_path, monkeyp
                 "hot": ["a"],
                 "exclusive": [],
             },
+            "featured_episodes": [],
         },
     }
