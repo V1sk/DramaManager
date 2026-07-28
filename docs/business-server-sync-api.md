@@ -1,6 +1,6 @@
 # 业务服务器同步 API
 
-HLS 管理服务器通过 5 个 HTTP 接口把剧 / 集 / 翻译 / 标签 / 演员 / 字幕 / 封面 / 海报 / DRM，以及四个有序运营分类推送给业务服务器。媒体字节由 HLS 端在编码/上传阶段直接写入 TOS prod 前缀；同步时业务服务器只接 JSON。
+HLS 管理服务器通过 5 个 HTTP 接口把剧 / 集 / 翻译 / 标签 / 演员 / 字幕 / 封面 / 海报 / DRM，以及四个有序运营分类和一个跨剧精选集列表推送给业务服务器。媒体字节由 HLS 端在编码/上传阶段直接写入 TOS prod 前缀；同步时业务服务器只接 JSON。
 
 ---
 
@@ -301,7 +301,7 @@ def rewrite_m3u8(text: str, media_base: str) -> str:
 
 ## 5. `PUT /sync/featured-categories` — 整体替换运营分类
 
-运营分类不再放在 `POST /sync/dramas` 的单剧 payload 中。操作员在 HLS 后台点击“同步运营分类”时，HLS 端独立发送四个分类的**完整有序快照**：
+运营分类不再放在 `POST /sync/dramas` 的单剧 payload 中。操作员在 HLS 后台点击“同步运营分类”时，HLS 端独立发送四个按剧分类和一个跨剧精选集列表的**完整有序快照**：
 
 ```json
 {
@@ -310,7 +310,11 @@ def rewrite_m3u8(text: str, media_base: str) -> str:
     "new": ["new-drama"],
     "hot": ["ly", "hot-drama"],
     "exclusive": []
-  }
+  },
+  "featured_episodes": [
+    {"drama_slug": "ly", "ep_number": 12},
+    {"drama_slug": "new-drama", "ep_number": 3}
+  ]
 }
 ```
 
@@ -321,26 +325,34 @@ def rewrite_m3u8(text: str, media_base: str) -> str:
 | `categories.new` | array[str] | 最新剧目 slug，有序 |
 | `categories.hot` | array[str] | 最热剧目 slug，有序 |
 | `categories.exclusive` | array[str] | 独家剧目 slug，有序；空数组表示清空该分类 |
+| `featured_episodes` | array[object] | 跨剧精选集；数组顺序就是客户端展示顺序，`[]` 表示清空 |
+| `featured_episodes[].drama_slug` | str | 已同步到业务服务器的剧 slug |
+| `featured_episodes[].ep_number` | int | 该剧下已同步的正整数集号 |
 
 **校验与落库要求**：
 
 1. 验证 `X-API-Key`，失败返回 401。
-2. 请求必须恰好包含 `recommend / new / hot / exclusive` 四个 key；每个值必须是数组，同一数组内不能有重复 slug。格式错误返回 400。
-3. 在写入前检查每个 slug 都已有对应 drama；任一不存在返回 **409**，四个分类均不得发生变化。
-4. 在**一个数据库事务**中整体替换四个分类及其顺序。推荐表结构：`featured_category_items(category, drama_slug, sort_order)`，并对 `(category, drama_slug)` 与 `(category, sort_order)` 建唯一约束。
-5. 全部成功后提交事务并返回 200。相同快照重复提交必须幂等。
+2. 顶层必须同时包含 `categories` 和 `featured_episodes`；`categories` 必须恰好包含 `recommend / new / hot / exclusive` 四个 key。格式错误返回 400。
+3. 每个分类值必须是数组，同一数组内不能有重复 slug。`featured_episodes` 必须是数组；每项必须且只能包含合法 `drama_slug` 和正整数 `ep_number`，同一 `(drama_slug, ep_number)` 组合不能重复。
+4. 在写入前检查所有分类 slug 对应的 drama 都已存在，并检查每个精选集引用对应的 drama 和 episode 都已存在。任一引用缺失返回 **409**，四个分类和精选集均不得发生变化。
+5. 在**同一个数据库事务**中整体替换四个分类、精选集及其顺序：
+   - 分类表建议为 `featured_category_items(category, drama_slug, sort_order)`，对 `(category, drama_slug)` 与 `(category, sort_order)` 建唯一约束。
+   - 精选集表建议为 `featured_episode_items(drama_slug, ep_number, sort_order)`，对 `(drama_slug, ep_number)` 与 `sort_order` 建唯一约束，并以 `(drama_slug, ep_number)` 外键关联 episodes。
+6. 全部成功后提交事务并返回 200。相同快照重复提交必须幂等；空数组必须清空对应集合。
 
 **响应**：
 
 | 状态码 | Body | 含义 |
 |---|---|---|
-| `200` | `{"ok":true}` | 四个分类已原子替换 |
-| `400` | `{"error":"invalid featured categories payload"}` | key、数组、重复 slug 等格式错误 |
+| `200` | `{"ok":true}` | 四个分类和精选集已原子替换 |
+| `400` | `{"error":"invalid featured categories payload"}` | key、数组、重复 slug / 集引用等格式错误 |
 | `401` | `{"error":"..."}` | API key 不匹配 |
-| `409` | `{"error":"drama not synced","slug":"..."}` | 至少一部剧尚未同步；不得部分写入 |
+| `409` | `{"error":"drama or episode not synced",...}` | 至少一部剧或一集尚未同步；不得部分写入 |
 | `5xx` | `{"error":"..."}` | 业务端内部失败；事务必须回滚 |
 
-> 删除剧时建议通过外键级联移除业务端的分类关系。HLS 端在剧物理删除后也会把运营分类标记为待同步，下一次完整快照会再次收敛两端状态。
+业务端给客户端返回精选集时，必须按 `featured_episode_items.sort_order ASC` 查询，并关联 drama / episode 组装客户端需要的剧名、封面、播放和付费信息；不要再按集号或更新时间二次排序。
+
+> 删除剧时建议级联移除分类和精选集关系，删除集时建议级联移除对应精选集关系。HLS 端在删除已选剧或集时也会把运营快照标记为待同步，下一次完整快照会再次收敛两端状态。
 
 ---
 
@@ -361,5 +373,5 @@ def rewrite_m3u8(text: str, media_base: str) -> str:
 - **没有自动重试**：操作员点"重试本集"或"同步整部剧"再触发一次。
 - 同步顺序：drama 先同步（更新 `last_synced_at`），再串行同步该剧名下全部 dirty / pending_delete 集。
 - `pending_delete` 状态：HLS 端"删除一集"后行不立刻消失，等同步 `DELETE /sync/episodes/{slug}/{ep}` 收到 2xx 才物理删行 + 清 TOS prod。
-- 运营分类使用独立 dirty 状态：只有成员或顺序实际变化时“同步运营分类”按钮才高亮；业务端接受 `PUT /sync/featured-categories` 后按钮恢复普通样式。
-- 运营分类同步失败不会修改本地分类，也不会清除 dirty 状态；操作员可再次点击同一按钮重试完整快照。
+- 四个按剧分类和精选集共享独立 dirty 状态：任一成员或顺序实际变化时“同步运营分类”按钮高亮；业务端接受完整 `PUT /sync/featured-categories` 后按钮恢复普通样式。
+- 运营快照同步失败不会修改本地分类或精选集，也不会清除 dirty 状态；操作员可再次点击同一按钮重试完整快照。

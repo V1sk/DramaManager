@@ -11,6 +11,7 @@
 | 视频上传 / 切片 / DRM 加密（FFmpeg + AES-128-CBC） | ✅ | ❌ |
 | 剧 / 集 / 翻译 / 标签 / 演员 / 字幕的录入和编辑 | ✅ | ❌ |
 | 推荐 / 最新 / 最热 / 独家运营分类的选剧与排序 | ✅ | ❌（接收并持久化有序快照） |
+| 精选集的跨剧选集与排序 | ✅ | ❌（接收并持久化有序快照） |
 | 操作员管理后台（`/admin/...`） | ✅ | ❌ |
 | OSS staging 前缀（`Drama/staging/...`）的写入和清理 | ✅ | ❌ |
 | OSS prod 前缀（`Drama/prod/...`）的拷贝和清理 | ✅（被动，由 `/sync/*` 触发） | ❌（只读消费） |
@@ -19,7 +20,7 @@
 | 海报 / 封面 / 字幕字节的本地存储 | 临时存（直到同步） | ✅（最终态） |
 | `/drm/{slug}/ep-{n}/key` 端点对客户端提供 16-byte AES key | ❌ | ✅ |
 
-**核心交互**：操作员在 HLS 服务器编辑完成后**手动**点击"同步"按钮，HLS 服务器调用业务服务器的 `/sync/*` 端点把状态推送过去。剧 / 集同步走单 worker FIFO 队列，操作员通过状态徽章（dirty / syncing / clean / sync_failed / pending_delete）观察进度；运营分类是轻量的完整快照，点击“同步运营分类”后直接等待业务服务器响应。
+**核心交互**：操作员在 HLS 服务器编辑完成后**手动**点击"同步"按钮，HLS 服务器调用业务服务器的 `/sync/*` 端点把状态推送过去。剧 / 集同步走单 worker FIFO 队列，操作员通过状态徽章（dirty / syncing / clean / sync_failed / pending_delete）观察进度；四个按剧运营分类和跨剧精选集共享一份轻量完整快照，点击“同步运营分类”后直接等待业务服务器响应。
 
 ---
 
@@ -268,7 +269,7 @@ HLS 端在收到 2xx 后会调用 `unpublish_episode_from_prod(slug, ep_dir)` �
 
 ### 4.5 `PUT /sync/featured-categories` — 整体替换运营分类
 
-运营分类通过独立接口同步，**不再**包含在 `POST /sync/dramas` 的单剧 payload 中。HLS 端发送四个分类的完整有序快照：
+运营分类通过独立接口同步，**不再**包含在 `POST /sync/dramas` 的单剧 payload 中。HLS 端发送四个按剧分类和一个跨剧精选集列表的完整有序快照：
 
 ```json
 {
@@ -277,7 +278,11 @@ HLS 端在收到 2xx 后会调用 `unpublish_episode_from_prod(slug, ep_dir)` �
     "new": ["new-drama"],
     "hot": ["ly", "hot-drama"],
     "exclusive": []
-  }
+  },
+  "featured_episodes": [
+    {"drama_slug": "ly", "ep_number": 12},
+    {"drama_slug": "new-drama", "ep_number": 3}
+  ]
 }
 ```
 
@@ -290,27 +295,41 @@ HLS 端在收到 2xx 后会调用 `unpublish_episode_from_prod(slug, ep_dir)` �
 | `hot` | 最热 | 有序 drama slug 数组 |
 | `exclusive` | 独家 | 有序 drama slug 数组；`[]` 表示清空 |
 
+`featured_episodes` 是有序对象数组；每项必须且只能包含：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `drama_slug` | str | 已同步到业务端的剧 slug |
+| `ep_number` | int | 该剧下已同步的正整数集号 |
+
+数组顺序就是客户端精选集展示顺序；同一 `(drama_slug, ep_number)` 不得重复，`[]` 表示清空精选集。
+
 **处理流程**（业务服务器 MUST 在一个事务内完成）：
 
 1. 验证 `X-API-Key`，不匹配 → 401。
-2. 验证四个固定 key 全部存在且没有额外 key；每个值必须是数组，数组内 slug 不得重复。格式错误 → 400。
-3. 验证每个 slug 对应的 drama 已存在；任一不存在 → 409，并且四个分类均不得改变。
-4. 整体删除旧分类关系并按数组下标写入新关系。推荐结构：`featured_category_items(category, drama_slug, sort_order)`，对 `(category, drama_slug)` 和 `(category, sort_order)` 建唯一约束。
-5. 提交事务并返回 200。同一快照重复提交必须幂等。
+2. 验证顶层同时包含 `categories` 和 `featured_episodes`；验证四个固定分类 key 全部存在且没有额外 key。格式错误 → 400。
+3. 验证分类数组内 slug 不重复；验证精选集每项字段、slug 格式、正整数集号及复合引用不重复。格式错误 → 400。
+4. 验证每个分类 slug 对应的 drama 已存在，并验证每个精选集引用对应的 drama 和 episode 已存在；任一不存在 → 409，并且五个集合均不得改变。
+5. 整体删除旧关系并按数组下标写入新关系：
+   - 分类表建议为 `featured_category_items(category, drama_slug, sort_order)`，对 `(category, drama_slug)` 和 `(category, sort_order)` 建唯一约束。
+   - 精选集表建议为 `featured_episode_items(drama_slug, ep_number, sort_order)`，对 `(drama_slug, ep_number)` 和 `sort_order` 建唯一约束，并使用复合外键关联 episodes。
+6. 提交事务并返回 200。同一快照重复提交必须幂等；空数组必须清空对应集合。
 
 **响应**：
 
 | 状态码 | body | 含义 |
 |---|---|---|
-| `200` | `{"ok": true}` | 四个分类已原子替换 |
-| `400` | `{"error": "invalid featured categories payload"}` | key / 数组 / 重复 slug 不合法 |
+| `200` | `{"ok": true}` | 四个分类和精选集已原子替换 |
+| `400` | `{"error": "invalid featured categories payload"}` | key / 数组 / 重复 slug 或集引用不合法 |
 | `401` | `{"error": "..."}` | API key 不匹配 |
-| `409` | `{"error": "drama not synced", "slug": "..."}` | 引用了业务端不存在的剧；不得部分写入 |
+| `409` | `{"error": "drama or episode not synced", ...}` | 引用了业务端不存在的剧或集；不得部分写入 |
 | `5xx` | `{"error": "..."}` | 内部错误；事务必须回滚 |
 
-HLS 管理端触发入口是 `POST /admin/featured-categories/sync`。本地分类成员或顺序有实际变化时按钮高亮；业务服务器返回 2xx 后恢复普通样式。非 2xx / 网络错误会在 HLS 管理接口表现为 502，按钮保持高亮，操作员可重试完整快照。
+HLS 管理端触发入口是 `POST /admin/featured-categories/sync`。本地分类或精选集成员/顺序有实际变化时按钮高亮；业务服务器返回 2xx 后恢复普通样式。非 2xx / 网络错误会在 HLS 管理接口表现为 502，按钮保持高亮，操作员可重试完整快照。
 
-删除剧时建议通过业务端外键级联移除其分类关系。HLS 端在剧物理删除后也会标记分类 dirty，下一次完整快照会重新收敛两端状态。
+业务端给客户端返回精选集时，必须按 `featured_episode_items.sort_order ASC` 查询，并关联 drama / episode 组装剧名、封面、播放和付费信息；不要按集号或更新时间二次排序。
+
+删除剧时建议通过业务端外键级联移除其分类和精选集关系，删除集时级联移除对应精选集关系。HLS 端删除已选剧或集后也会标记运营快照 dirty，下一次完整快照会重新收敛两端状态。
 
 ---
 
@@ -443,9 +462,9 @@ pending_delete ──► syncing ──► (HLS 端的行物理删除)
 - HLS 端**没有**自动重试。操作员看到红色徽章后会点"重试"，重新发同样的 payload。
 - 因此你们的 `/sync/*` 必须**幂等**：同一个 payload 重复调用，结果应该和调一次一样。
 
-运营分类使用独立于 drama / episode 行状态机的 dirty 位：
+四个按剧分类和精选集共享独立于 drama / episode 行状态机的 dirty 位：
 
-- 添加、移除或调整分类顺序 → dirty，同步按钮高亮。
+- 添加、移除或调整分类/精选集顺序 → dirty，同步按钮高亮。
 - 重复保存相同的最终有序数组 → 状态不变，不会误高亮。
 - `PUT /sync/featured-categories` 返回 2xx → clean；失败 → 保持 dirty。
 
@@ -557,6 +576,15 @@ pending_delete ──► syncing ──► (HLS 端的行物理删除)
 | v1.0 | 2026-05-07 | 首版：4 个 `/sync/*` 端点 + URL 拉取 contract + 双 OSS 前缀 |
 | **v2.0 BREAKING** | 2026-05-07 | 海报 / 封面 / 字幕从"业务服务器主动拉 HLS 服务器"改为"OSS 直发"。`poster_url` / `cover_url` / `subtitles[].url` 从相对路径变为**绝对 prod OSS URL**（业务服务器 opaque 存储不拉取）。`502` 状态码从协议中**移除**。业务服务器侧 `HLS_STAGING_HOST` env 不再需要。 |
 | **v3.0 BREAKING** | 2026-07-20 | 运营分类从 `POST /sync/dramas` 拆出，新增 `PUT /sync/featured-categories` 完整有序快照；固定分类扩展为推荐 / 最新 / 最热 / 独家。 |
+| **v4.0 BREAKING** | 2026-07-28 | `PUT /sync/featured-categories` 顶层新增必填 `featured_episodes` 有序数组；四个按剧分类和跨剧精选集必须在同一事务内原子替换。 |
+
+### v3.0 → v4.0 业务服务器迁移
+
+1. 新增有序关系表 `featured_episode_items(drama_slug, ep_number, sort_order)`；对复合集引用和顺序分别建立唯一约束，并关联现有 episodes 表。
+2. 更新 `PUT /sync/featured-categories` parser：顶层同时接收 `categories` 和必填 `featured_episodes`，校验每个精选集引用的剧与集已存在。
+3. 将原先“四类原子替换”的事务扩大为“四类 + 精选集原子替换”；任一剧/集缺失时返回 409，五个集合全部保持原值。
+4. 客户端精选集查询严格按 `sort_order ASC` 返回，并关联 drama / episode 元数据；不得按集号或更新时间重新排序。
+5. 先部署 v4 接收端，再由运营人员点击一次“同步运营分类”；旧 v3 接收端若严格校验顶层字段，会拒绝新增字段。
 
 ### v2.0 → v3.0 业务服务器迁移
 
