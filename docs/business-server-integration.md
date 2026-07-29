@@ -84,6 +84,7 @@ X-API-Key: <共享密钥>
   "default_lang": "zh-rCN",
   "free_episodes": 3,
   "is_ongoing": true,
+  "total_episodes": 12,
   "client_updated_at": "2026-05-07T12:34:56Z",
   "translations": {
     "zh-rCN": {
@@ -124,6 +125,7 @@ X-API-Key: <共享密钥>
 | `default_lang` | str | 默认语言 code（必须出现在 `languages` 里） |
 | `free_episodes` | int | 前 N 集免费，第 N+1 集起付费；`0` = 全部付费 |
 | `is_ongoing` | bool | 是否连载中；`true`=连载中，`false`=已完结 |
+| `total_episodes` | int | **必填**，当前有效总集数，最小为 `0`；统计该剧全部集记录，但不含已进入 `pending_delete` 的集 |
 | `client_updated_at` | str | ISO 8601 UTC，HLS 端的 `dramas.updated_at`。**用于乱序保护**：如果业务服务器侧已存的 `client_updated_at` 比这个新 → 返回 **409** |
 | `translations` | object | 按 `lang_code` 索引；每个值的 `name` 必填，`synopsis` 和 `poster_url` 可空 |
 | `translations[lang].poster_url` | str ∣ null | **绝对 prod OSS URL**（`https://photobundle.oss-ap-southeast-1.aliyuncs.com/Drama/prod/{slug}/poster/{lang}.{ext}`）。业务服务器**只记录不拉取**；客户端直连 OSS（v2.0 起，详见第 13 节） |
@@ -138,7 +140,7 @@ X-API-Key: <共享密钥>
 3. Upsert `languages` 行（idempotent on `code`）。
 4. Upsert `tags` 行 + tag 翻译。
 5. Upsert `actors` 行 + actor 翻译。
-6. Upsert `dramas` 行（含 `free_episodes` / `is_ongoing`）+ drama 翻译，把 `poster_url` **opaque 字符串**记录到 `EpisodeInfo` / `DramaSummary` 字段。**不要 GET 这个 URL**；HLS 端在调你们之前已经把对象拷到 `Drama/prod/...` 了，客户端按这个绝对 URL 直连 OSS。
+6. Upsert `dramas` 行（含 `free_episodes` / `is_ongoing` / `total_episodes`）+ drama 翻译。`total_episodes` 以本请求为权威值持久化，不要根据业务服务器当时已有的 episode 行数重新计算（剧同步可能早于后续集同步）。把 `poster_url` **opaque 字符串**记录到 `EpisodeInfo` / `DramaSummary` 字段。**不要 GET 这个 URL**；HLS 端在调你们之前已经把对象拷到 `Drama/prod/...` 了，客户端按这个绝对 URL 直连 OSS。
 
 **响应**：
 
@@ -577,6 +579,15 @@ pending_delete ──► syncing ──► (HLS 端的行物理删除)
 | **v2.0 BREAKING** | 2026-05-07 | 海报 / 封面 / 字幕从"业务服务器主动拉 HLS 服务器"改为"OSS 直发"。`poster_url` / `cover_url` / `subtitles[].url` 从相对路径变为**绝对 prod OSS URL**（业务服务器 opaque 存储不拉取）。`502` 状态码从协议中**移除**。业务服务器侧 `HLS_STAGING_HOST` env 不再需要。 |
 | **v3.0 BREAKING** | 2026-07-20 | 运营分类从 `POST /sync/dramas` 拆出，新增 `PUT /sync/featured-categories` 完整有序快照；固定分类扩展为推荐 / 最新 / 最热 / 独家。 |
 | **v4.0 BREAKING** | 2026-07-28 | `PUT /sync/featured-categories` 顶层新增必填 `featured_episodes` 有序数组；四个按剧分类和跨剧精选集必须在同一事务内原子替换。 |
+| **v5.0 BREAKING** | 2026-07-29 | `POST /sync/dramas` 新增必填非负整数 `total_episodes`；由 HLS 端统计有效集数，排除 `pending_delete`。 |
+
+### v4.0 → v5.0 业务服务器迁移
+
+1. 给 `dramas` 表增加非负整数 `total_episodes`；上线前可用现有 episode 行数回填，无法确认时先使用 `0`。
+2. 更新 `POST /sync/dramas` parser，把 `total_episodes` 设为必填并校验 `>= 0`。
+3. Upsert 剧时直接持久化 payload 中的权威值；不要用业务服务器当前的 episode 行数覆盖它，因为剧同步可能早于集同步。
+4. 客户端剧摘要/详情需要总集数时读取 `dramas.total_episodes`，不要临时关联 episodes 计算。
+5. 先部署 v5 接收端，再升级 HLS 管理服务器；随后重新同步各剧，完成线上数据校准。
 
 ### v3.0 → v4.0 业务服务器迁移
 

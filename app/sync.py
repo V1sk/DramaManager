@@ -183,6 +183,8 @@ def build_drama_payload(
         "free_episodes": drama.get("free_episodes", 3),
         # 业务字段：是否连载中。SQLite 存 0/1，同步协议使用 JSON boolean。
         "is_ongoing": bool(drama.get("is_ongoing", 1)),
+        # 业务字段：有效总集数。待删除的集已从运营目录移除，不计入总数。
+        "total_episodes": db.count_effective_episodes(slug),
         "client_updated_at": drama["updated_at"],
         "translations": translations,
         "tags": tags_payload,

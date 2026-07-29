@@ -49,6 +49,7 @@ HLS 管理服务器通过 5 个 HTTP 接口把剧 / 集 / 翻译 / 标签 / 演�
   "default_lang": "zh-rCN",
   "free_episodes": 3,
   "is_ongoing": true,
+  "total_episodes": 12,
   "client_updated_at": "2026-05-19T01:23:45Z",
   "translations": {
     "zh-rCN": {
@@ -91,6 +92,7 @@ HLS 管理服务器通过 5 个 HTTP 接口把剧 / 集 / 翻译 / 标签 / 演�
 | `default_lang` | str | 默认语言 code（必须在 `languages` 里） |
 | `free_episodes` | int | 前 N 集免费，第 N+1 集起付费；`0` = 全部付费 |
 | `is_ongoing` | bool | 是否连载中；`true`=连载中，`false`=已完结 |
+| `total_episodes` | int | **必填**，当前有效总集数，最小为 `0`；统计该剧全部集记录，但不含已进入 `pending_delete` 的集 |
 | `client_updated_at` | str | HLS 端 `dramas.updated_at`，乱序保护 |
 | `translations` | object | 按 `lang_code` 索引；`name` 必填，`synopsis` / `poster_key` / `poster_landscape_key` 可空 |
 | `translations[lang].poster_key` | str ∣ null | **TOS prod 对象 key**，例如 `Drama/prod/ly/poster/zh-rCN.jpg`；业务端存进 DB，给客户端时拼 `MEDIA_BASE_URL` |
@@ -98,7 +100,9 @@ HLS 管理服务器通过 5 个 HTTP 接口把剧 / 集 / 翻译 / 标签 / 演�
 | `tags[]` / `actors[]` | array | 各自含 `slug` + `default_lang` + 全部语言翻译 |
 | `languages[]` | array | 该剧涉及的全部语言（drama / tag / actor / 字幕语言的并集） |
 
-**处理顺序**：upsert `languages` → `tags` → `actors` → `dramas`（含 `free_episodes` / `is_ongoing`）+ 翻译。`poster_key` / `poster_landscape_key` opaque 存进 DB；给客户端拼 URL = `f"{MEDIA_BASE_URL}/{key}"`。
+**处理顺序**：upsert `languages` → `tags` → `actors` → `dramas`（含 `free_episodes` / `is_ongoing` / `total_episodes`）+ 翻译。`total_episodes` 以本请求为权威值持久化，不要根据业务服务器当时已有的 episode 行数重新计算（剧同步可能早于后续集同步）。`poster_key` / `poster_landscape_key` opaque 存进 DB；给客户端拼 URL = `f"{MEDIA_BASE_URL}/{key}"`。
+
+> **接收端升级要求**：`total_episodes` 是新增必填字段。业务服务器须先给 dramas 表增加非负整数字段并部署新版 parser，再升级 HLS 端；首次重新同步各剧后即可获得权威总集数。
 
 **响应**：
 

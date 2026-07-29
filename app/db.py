@@ -643,6 +643,19 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _mark_drama_dirty_in_conn(
+    conn: sqlite3.Connection,
+    slug: str,
+    updated_at: str,
+) -> None:
+    """Mark a drama dirty inside the caller's transaction."""
+    conn.execute(
+        "UPDATE dramas SET sync_status='dirty', updated_at=? "
+        "WHERE slug=? AND sync_status != 'pending_delete'",
+        (updated_at, slug),
+    )
+
+
 def episode_ep_dir(ep_number: int, upload_version: int) -> str:
     """Episode directory / URL segment / key-file name for a given version.
 
@@ -1429,75 +1442,90 @@ def upsert_pending(
     """
     now = _now_iso()
     with _connect() as conn:
-        existing = conn.execute(
-            "SELECT id, created_at, source_path, upload_version "
-            "FROM episodes WHERE drama_slug=? AND ep_number=?",
-            (drama_slug, ep_number),
-        ).fetchone()
-        if existing is None:
-            upload_version = 1
-            resolved_cover_url = cover_url or (
-                f"/videos/{drama_slug}/{episode_ep_dir(ep_number, upload_version)}/cover.jpg"
-            )
-            conn.execute(
-                """
-                INSERT INTO episodes (
-                  drama_slug, ep_number, episode_id, status,
-                  duration_ms, cover_url, width, height, source_filename,
-                  source_path, progress, sync_status, upload_version,
-                  created_at, updated_at
-                ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, NULL, 'dirty', 1, ?, ?)
-                """,
-                (
-                    drama_slug, ep_number, episode_id,
-                    duration_ms, resolved_cover_url, width, height, source_filename,
-                    source_path, now, now,
-                ),
-            )
-            return None, 1
+        conn.execute("BEGIN")
+        try:
+            existing = conn.execute(
+                "SELECT id, created_at, source_path, upload_version, sync_status "
+                "FROM episodes WHERE drama_slug=? AND ep_number=?",
+                (drama_slug, ep_number),
+            ).fetchone()
+            count_changed = existing is None or existing["sync_status"] == "pending_delete"
 
-        # Re-upload: keep last_synced_at intact (the row's prior sync history
-        # remains meaningful — operators may want "last synced 2 days ago,
-        # then re-encoded today" visible). sync_status flips back to dirty
-        # because the new content has not yet been pushed to prod.
-        new_version = (existing["upload_version"] or 1) + 1
-        resolved_cover_url = cover_url or (
-            f"/videos/{drama_slug}/{episode_ep_dir(ep_number, new_version)}/cover.jpg"
-        )
-        conn.execute(
-            """
-            UPDATE episodes SET
-              episode_id = ?,
-              status = 'pending',
-              duration_ms = ?,
-              cover_url = ?,
-              width = ?,
-              height = ?,
-              source_filename = ?,
-              source_path = ?,
-              progress = NULL,
-              play_url = NULL,
-              key_uri = NULL,
-              key_b64 = NULL,
-              iv_hex = NULL,
-              error_message = NULL,
-              sync_status = 'dirty',
-              sync_error = NULL,
-              upload_version = ?,
-              updated_at = ?
-            WHERE id = ?
-            """,
-            (
-                episode_id, duration_ms, resolved_cover_url,
-                width, height, source_filename, source_path,
-                new_version, now, existing["id"],
-            ),
-        )
-        old_source = existing["source_path"]
-        old_source_to_delete = (
-            old_source if (old_source and old_source != source_path) else None
-        )
-        return old_source_to_delete, new_version
+            if existing is None:
+                upload_version = 1
+                resolved_cover_url = cover_url or (
+                    f"/videos/{drama_slug}/{episode_ep_dir(ep_number, upload_version)}/cover.jpg"
+                )
+                conn.execute(
+                    """
+                    INSERT INTO episodes (
+                      drama_slug, ep_number, episode_id, status,
+                      duration_ms, cover_url, width, height, source_filename,
+                      source_path, progress, sync_status, upload_version,
+                      created_at, updated_at
+                    ) VALUES (?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, NULL, 'dirty', 1, ?, ?)
+                    """,
+                    (
+                        drama_slug, ep_number, episode_id,
+                        duration_ms, resolved_cover_url, width, height, source_filename,
+                        source_path, now, now,
+                    ),
+                )
+                old_source_to_delete = None
+                new_version = 1
+            else:
+                # Re-upload: keep last_synced_at intact (the row's prior sync history
+                # remains meaningful — operators may want "last synced 2 days ago,
+                # then re-encoded today" visible). sync_status flips back to dirty
+                # because the new content has not yet been pushed to prod.
+                new_version = (existing["upload_version"] or 1) + 1
+                resolved_cover_url = cover_url or (
+                    f"/videos/{drama_slug}/{episode_ep_dir(ep_number, new_version)}/cover.jpg"
+                )
+                conn.execute(
+                    """
+                    UPDATE episodes SET
+                      episode_id = ?,
+                      status = 'pending',
+                      duration_ms = ?,
+                      cover_url = ?,
+                      width = ?,
+                      height = ?,
+                      source_filename = ?,
+                      source_path = ?,
+                      progress = NULL,
+                      play_url = NULL,
+                      key_uri = NULL,
+                      key_b64 = NULL,
+                      iv_hex = NULL,
+                      error_message = NULL,
+                      sync_status = 'dirty',
+                      sync_error = NULL,
+                      upload_version = ?,
+                      updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        episode_id, duration_ms, resolved_cover_url,
+                        width, height, source_filename, source_path,
+                        new_version, now, existing["id"],
+                    ),
+                )
+                old_source = existing["source_path"]
+                old_source_to_delete = (
+                    old_source if (old_source and old_source != source_path) else None
+                )
+
+            if count_changed:
+                _mark_drama_dirty_in_conn(conn, drama_slug, now)
+            conn.execute("COMMIT")
+            return old_source_to_delete, new_version
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:  # noqa: BLE001
+                pass
+            raise
 
 
 def set_episode_cover_url(episode_id: str, cover_url: str) -> None:
@@ -1669,6 +1697,21 @@ def list_all() -> list[dict]:
     return [_apply_default_ladder(dict(r)) for r in rows]
 
 
+def count_effective_episodes(drama_slug: str) -> int:
+    """Count episode rows represented by a drama's synced total.
+
+    Rows waiting for delete-sync have already left the operator-visible
+    catalog and therefore do not contribute to the authoritative total.
+    """
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM episodes "
+            "WHERE drama_slug=? AND sync_status != 'pending_delete'",
+            (drama_slug,),
+        ).fetchone()
+    return int(row["n"])
+
+
 def list_ready_by_slug(drama_slug: str) -> list[dict]:
     """Per-drama ready episodes."""
     sql = (
@@ -1715,16 +1758,25 @@ def list_ready_dramas() -> list[dict]:
 
 def delete_by_slug_ep(drama_slug: str, ep_number: int) -> bool:
     """删除 (drama_slug, ep_number) 对应的一行，返回是否真的删了（行存在则 True）。"""
+    now = _now_iso()
     with _connect() as conn:
         was_featured = _is_featured_episode(conn, drama_slug, ep_number)
         conn.execute("BEGIN")
         try:
+            existing = conn.execute(
+                "SELECT sync_status FROM episodes "
+                "WHERE drama_slug=? AND ep_number=?",
+                (drama_slug, ep_number),
+            ).fetchone()
             cur = conn.execute(
                 "DELETE FROM episodes WHERE drama_slug=? AND ep_number=?",
                 (drama_slug, ep_number),
             )
-            if (cur.rowcount or 0) > 0 and was_featured:
-                _mark_featured_categories_dirty(conn, _now_iso())
+            deleted = (cur.rowcount or 0) > 0
+            if deleted and was_featured:
+                _mark_featured_categories_dirty(conn, now)
+            if deleted and existing["sync_status"] != "pending_delete":
+                _mark_drama_dirty_in_conn(conn, drama_slug, now)
             conn.execute("COMMIT")
         except Exception:
             try:
@@ -1732,7 +1784,7 @@ def delete_by_slug_ep(drama_slug: str, ep_number: int) -> bool:
             except Exception:  # noqa: BLE001
                 pass
             raise
-        return (cur.rowcount or 0) > 0
+        return deleted
 
 
 # ---------------------------------------------------------------------------
@@ -2851,6 +2903,11 @@ def set_episode_sync_status(
     with _connect() as conn:
         conn.execute("BEGIN")
         try:
+            existing = conn.execute(
+                "SELECT sync_status FROM episodes "
+                "WHERE drama_slug=? AND ep_number=?",
+                (slug, ep_number),
+            ).fetchone()
             if last_synced_at is not None:
                 conn.execute(
                     "UPDATE episodes SET sync_status=?, sync_error=?, last_synced_at=?, "
@@ -2865,6 +2922,12 @@ def set_episode_sync_status(
                 )
             if status == "pending_delete":
                 _remove_featured_episode(conn, slug, ep_number, now)
+            if (
+                existing is not None
+                and existing["sync_status"] != "pending_delete"
+                and status == "pending_delete"
+            ):
+                _mark_drama_dirty_in_conn(conn, slug, now)
             conn.execute("COMMIT")
         except Exception:
             try:
@@ -2880,11 +2943,7 @@ def mark_drama_dirty(slug: str) -> None:
     """
     now = _now_iso()
     with _connect() as conn:
-        conn.execute(
-            "UPDATE dramas SET sync_status='dirty', updated_at=? "
-            "WHERE slug=? AND sync_status != 'pending_delete'",
-            (now, slug),
-        )
+        _mark_drama_dirty_in_conn(conn, slug, now)
 
 
 def mark_episode_dirty(slug: str, ep_number: int) -> None:
@@ -3015,7 +3074,8 @@ def physical_delete_episode(slug: str, ep_number: int) -> bool:
                 "DELETE FROM episodes WHERE drama_slug=? AND ep_number=?",
                 (slug, ep_number),
             )
-            if (cur.rowcount or 0) > 0 and was_featured:
+            deleted = (cur.rowcount or 0) > 0
+            if deleted and was_featured:
                 _mark_featured_categories_dirty(conn, _now_iso())
             conn.execute("COMMIT")
         except Exception:
@@ -3024,7 +3084,7 @@ def physical_delete_episode(slug: str, ep_number: int) -> bool:
             except Exception:  # noqa: BLE001
                 pass
             raise
-        return (cur.rowcount or 0) > 0
+        return deleted
 
 
 def physical_delete_drama(slug: str) -> bool:
