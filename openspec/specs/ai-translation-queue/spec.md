@@ -3,12 +3,12 @@
 ## Purpose
 TBD - created by archiving change ai-translation-queue. Update Purpose after archive.
 ## Requirements
-### Requirement: Kie GPT-6 Luna translation provider
+### Requirement: Kie GPT-5.6 Luna translation provider
 
-The system SHALL default `AI_TRANSLATE_MODEL` to `gpt-6-luna` when unset or blank for all translation kinds (drama, tag, actor, subtitle). It SHALL call the configured Kie base URL at `/codex/v1/responses` with Bearer authentication, `model=gpt-6-luna`, `stream=false`, `reasoning.effort=low`, and text messages encoded as `input_text` input items. It SHALL read only assistant `output_text` content from completed responses, ignoring reasoning items. Existing explicit legacy model overrides SHALL retain the `/{model}/v1/chat/completions` protocol.
+The system SHALL default `AI_TRANSLATE_MODEL` to `gpt-5.6-luna` when unset or blank for all translation kinds (drama, tag, actor, subtitle). It SHALL call the configured Kie base URL at `/codex/v1/responses` with Bearer authentication, `model=gpt-5.6-luna`, `stream=false`, `reasoning.effort=low`, and text messages encoded as `input_text` input items. It SHALL read only assistant `output_text` content from completed responses, ignoring reasoning items. Existing explicit legacy model overrides SHALL retain the `/{model}/v1/chat/completions` protocol.
 
 #### Scenario: Metadata and subtitles use the configured Luna model
-- **WHEN** a worker translates metadata or subtitle cues with `AI_TRANSLATE_MODEL=gpt-6-luna`
+- **WHEN** a worker translates metadata or subtitle cues with `AI_TRANSLATE_MODEL=gpt-5.6-luna`
 - **THEN** the client uses the Kie Responses endpoint and preserves the existing JSON translation prompts and subtitle count/order validation
 
 #### Scenario: Incomplete output cannot become a successful translation

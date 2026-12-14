@@ -60,7 +60,7 @@ class Settings:
     # registered language. The feature
     # is enabled iff `ai_translate_api_key` is set (see `ai_translate_enabled`).
     # `ai_translate_base_url` always has a sane default; `ai_translate_model`
-    # selects the model (gpt-6-luna uses `/codex/v1/responses`; legacy models
+    # selects the model (gpt-5.6-luna uses `/codex/v1/responses`; legacy models
     # use the market path `/<model>/v1/chat/completions`).
     ai_translate_base_url: str
     ai_translate_api_key: str | None
@@ -197,7 +197,7 @@ def load_settings() -> Settings:
     if ai_base.endswith("/"):
         ai_base = ai_base.rstrip("/")
     ai_key = (os.environ.get("AI_TRANSLATE_API_KEY", "") or "").strip() or None
-    ai_model = (os.environ.get("AI_TRANSLATE_MODEL", "gpt-6-luna") or "").strip() or "gpt-6-luna"
+    ai_model = (os.environ.get("AI_TRANSLATE_MODEL", "gpt-5.6-luna") or "").strip() or "gpt-5.6-luna"
     ai_timeout_raw = os.environ.get("AI_TRANSLATE_TIMEOUT", "120").strip()
     try:
         ai_timeout = int(ai_timeout_raw) if ai_timeout_raw else 120

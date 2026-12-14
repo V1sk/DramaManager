@@ -5,10 +5,10 @@
 （`app.routers.ai_translate`）拿到 `{lang_code: {field: value}}` 后自行 upsert +
 mark dirty，落进现有 translations 存储与 staging→同步 状态机。
 
-默认接口（kie.ai `gpt-6-luna`，非流式 Responses）：
+默认接口（kie.ai `gpt-5.6-luna`，非流式 Responses）：
   POST {base_url}/codex/v1/responses
   Authorization: Bearer {api_key}
-  body: {"model": "gpt-6-luna", "input": [...], "stream": false,
+  body: {"model": "gpt-5.6-luna", "input": [...], "stream": false,
          "reasoning": {"effort": "low"}}
   返回: output 中 assistant message 的 output_text 内容。
 显式配置旧模型时保留 /{model}/v1/chat/completions 和 choices 解析。
@@ -224,7 +224,7 @@ async def _chat(messages: list) -> str:
     missing output, transport errors) so every caller surfaces the real
     reason as an AITranslateError instead of an opaque structural error."""
     client = _require_client()
-    use_responses = settings.ai_translate_model == "gpt-6-luna"
+    use_responses = settings.ai_translate_model == "gpt-5.6-luna"
     if use_responses:
         path = "/codex/v1/responses"
         body = {
