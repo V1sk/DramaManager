@@ -7,9 +7,10 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import db
+from . import db, remote_assets
 from .auth import require_admin, require_user
 from .config import settings
 from .work_queue import worker_loop
@@ -244,9 +245,26 @@ app.include_router(sync_router.router, dependencies=_admin_gate)
 # is `require_user`; the admin-only routes additionally carry `require_admin`.
 app.include_router(accounts.router, dependencies=_admin_gate)
 
+class _VideosStaticFiles(StaticFiles):
+    """`/videos/` 静态挂载：本地优先，本地 404 时回落到对象存储 prod 前缀
+    （图片 302、分片/字幕代理、m3u8 重建），见 `app/remote_assets.py`。
+    `/videos/{slug}/keys/**` 仍由上面的中间件先行拒绝。"""
+
+    async def get_response(self, path, scope):
+        try:
+            return await super().get_response(path, scope)
+        except StarletteHTTPException as e:
+            if e.status_code != 404:
+                raise
+            resp = await remote_assets.fallback_response(path, scope)
+            if resp is None:
+                raise
+            return resp
+
+
 app.mount(
     "/videos",
-    StaticFiles(directory=str(settings.out_dir), html=False, check_dir=True),
+    _VideosStaticFiles(directory=str(settings.out_dir), html=False, check_dir=True),
     name="videos",
 )
 

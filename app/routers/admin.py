@@ -10,7 +10,7 @@ from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Path as
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
-from .. import db, nas
+from .. import db, nas, remote_assets
 from ..auth import require_can_delete
 from ..config import settings
 from ..ffmpeg_utils import (
@@ -530,11 +530,19 @@ def _copy_existing_subtitles_to_version(
         new_path = _subtitle_path(drama_slug, ep_number, lang, upload_version)
         if old_path == new_path:
             continue
-        if old_path is None or not old_path.is_file():
+        if old_path is None:
             continue
         new_path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            shutil.copy2(old_path, new_path)
+            if old_path.is_file():
+                shutil.copy2(old_path, new_path)
+            else:
+                # 本地 OUT_DIR 丢失：从桶里同路径对象取回旧版本字幕（remote_assets）。
+                rel = remote_assets.rel_from_local(old_path)
+                data = remote_assets.fetch_bytes(rel) if rel else None
+                if data is None:
+                    continue
+                new_path.write_bytes(data)
         except OSError as e:
             raise HTTPException(
                 status_code=500,

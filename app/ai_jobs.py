@@ -12,7 +12,7 @@ import asyncio
 import logging
 from pathlib import Path
 
-from . import ai_translate_client, db, vtt
+from . import ai_translate_client, db, remote_assets, vtt
 from .ai_translate_client import AITranslateError
 from .config import settings
 
@@ -86,6 +86,17 @@ def _subtitle_path(slug: str, ep_number: int, lang: str) -> Path:
             if local is not None:
                 return local
     return _current_subtitle_path(slug, ep_number, lang)
+
+
+def subtitle_source_available(slug: str, ep_number: int, lang: str) -> bool:
+    """源字幕是否可读：本地文件在，或启用对象存储且 DB 有该语言字幕行
+    （本地 OUT_DIR 丢失时从桶读取，见 `remote_assets.read_text`）。不发网络请求。"""
+    if _subtitle_path(slug, ep_number, lang).is_file():
+        return True
+    if not settings.storage_enabled:
+        return False
+    episode_id = f"{slug}-ep-{ep_number}"
+    return any(r["lang_code"] == lang for r in db.list_subtitles_for_episode(episode_id))
 
 
 def _current_subtitle_path(slug: str, ep_number: int, lang: str) -> Path:
@@ -207,9 +218,9 @@ async def _run_subtitle(job: dict, all_langs: dict[str, str]) -> None:
     if ep_row is None:
         raise _PermanentJobError(f"episode '{slug}/{ep_number}' 不存在")
     src_path = _subtitle_path(slug, ep_number, source_lang)
-    if not src_path.is_file():
+    src_text = await asyncio.to_thread(remote_assets.read_text, src_path)
+    if src_text is None:
         raise _PermanentJobError(f"源语言 '{source_lang}' 字幕不存在")
-    src_text = src_path.read_text(encoding="utf-8", errors="replace")
     blocks, texts = vtt.parse_cues(src_text)
     if not texts:
         raise _PermanentJobError("源字幕没有可翻译的 cue")

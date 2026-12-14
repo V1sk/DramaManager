@@ -28,7 +28,7 @@
 import re
 from pathlib import Path
 
-from . import storage
+from . import remote_assets, storage
 from .config import settings
 
 
@@ -161,6 +161,13 @@ def publish_ladder(
                 f"storage upload failed for {ladder} {local.name}: {res}"
             )
         uploaded += 1
+
+    # 本地相对形态 m3u8 也留一份桶副本（几百字节，每次覆盖）：本地 OUT_DIR 丢失时
+    # `remote_assets.ensure_local_playlist` 可原样取回，而不必按分片清单合成。
+    m3u8_local = rung_dir / f"media-{ladder}.m3u8"
+    if m3u8_local.is_file():
+        _put_object(f"{remote_dir}/{m3u8_local.name}", m3u8_local, f"{ladder} playlist")
+        uploaded += 1
     return uploaded, skipped
 
 
@@ -181,9 +188,13 @@ def publish_ladder_to_prod(slug: str, ep_dir: str, ladder: str) -> str:
     list/copy 检查，避免 TOS 同步路径被逐对象查询拖慢。缺失对象由离线审计脚本发现。
     """
     prov = _provider()
-    local_m3u8 = settings.out_dir / slug / ep_dir / ladder / f"media-{ladder}.m3u8"
-    if not local_m3u8.is_file():
-        raise PublishError(f"missing local playlist: {local_m3u8}")
+    # 本地缺失时从桶副本取回 / 按桶内分片清单合成并回写本地（remote_assets）。
+    local_m3u8 = remote_assets.ensure_local_playlist(slug, ep_dir, ladder)
+    if local_m3u8 is None:
+        raise PublishError(
+            f"missing local playlist and cannot restore from bucket: "
+            f"{slug}/{ep_dir}/{ladder}/media-{ladder}.m3u8"
+        )
 
     try:
         text = local_m3u8.read_text()

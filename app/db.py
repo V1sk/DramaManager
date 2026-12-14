@@ -2758,7 +2758,11 @@ def _subtitle_file_exists(file_url: str) -> bool:
     if not file_url.startswith("/videos/"):
         return True
     rel = file_url.removeprefix("/videos/")
-    return (settings.out_dir / rel).is_file()
+    if (settings.out_dir / rel).is_file():
+        return True
+    # 启用对象存储时字幕已直传 prod 前缀，`/videos/` 挂载会回落到桶读取
+    # （app/remote_assets.py），本地缺失不代表字幕不存在。
+    return settings.storage_enabled
 
 
 def upsert_subtitle(episode_id: str, lang_code: str, file_url: str) -> dict:

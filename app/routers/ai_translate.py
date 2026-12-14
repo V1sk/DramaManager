@@ -267,7 +267,7 @@ async def ai_translate_subtitle(
     source_lang = (payload.get("source_lang") or "").strip()
     if not source_lang:
         raise HTTPException(status_code=400, detail="source_lang 必填")
-    if not ai_jobs._subtitle_path(drama_slug, ep_number, source_lang).is_file():
+    if not ai_jobs.subtitle_source_available(drama_slug, ep_number, source_lang):
         raise HTTPException(status_code=400, detail=f"源语言 '{source_lang}' 的字幕不存在")
 
     all_codes = _lang_codes()
@@ -322,7 +322,7 @@ async def ai_translate_drama_subtitles(
     eps_translated = 0      # episodes that contributed >=1 freshly enqueued job
     eps_without_source = 0  # episodes lacking a default-language subtitle to translate from
     for ep_number in db.list_episode_numbers(drama_slug):
-        if not ai_jobs._subtitle_path(drama_slug, ep_number, source_lang).is_file():
+        if not ai_jobs.subtitle_source_available(drama_slug, ep_number, source_lang):
             eps_without_source += 1
             continue
         have = {r["lang_code"] for r in db.list_subtitles_for_slug_ep(drama_slug, ep_number)}

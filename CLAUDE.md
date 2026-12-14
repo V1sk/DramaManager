@@ -43,6 +43,7 @@ URL 归属（HLS 自家 SDK 端点，本地审片预览用）：
 
 - **永远是业务 host 相对路径** (`/videos/...`, `/drm/...`): `videoTracks[].url` / `coverUrl` / `drm.keyUri` / `DramaSummary.posterUrl` 全部如此。m3u8 里的 `#EXT-X-MAP:URI` 与 segment 行也是相对文件名（`init-720p.mp4` / `seg-720p-0.m4s`），播放器按 m3u8 自身 host 通过 `/videos/` 静态挂载读本地切片。
 - **不绕桶**：HLS 服务器只负责本地审片，预览不需要 CDN，所以不管 `STORAGE_PROVIDER` 选 `oss` / `tos` / `none`，对外 API 形态都一致。桶上传只为给业务服务器同步资产用，预览页直接读 `OUT_DIR` 下的本地文件，零 CORS、零公网出站。
+- **本地缺失回落到桶**（`app/remote_assets.py`）：`STORAGE_PROVIDER=oss|tos` 时，`/videos/` 本地 404 不直接报错——图片 302 到 prod 桶直链；init / 分片 / 字幕由服务器从桶拉取转发（桶**未配 CORS**，浏览器不能跨域直取）；`media-{ladder}.m3u8` 按 本地 → 桶副本（`publish_ladder` 现在会顺手传一份相对形态 m3u8）→ 桶内分片清单 + DB（`key_uri`/`iv_hex`/`duration_ms`）合成 的顺序重建并回写本地，sync 的 `publish_ladder_to_prod` 走同一函数。`/drm/` 本地 key 缺失回落到 DB `key_b64`（仅当前版本，`key_uri` 须逐字匹配）。AI 字幕翻译源 / 重传时字幕带版本也会回落读桶。所以 `OUT_DIR` 被清掉后预览、同步、翻译照常；只有旧版本（非当前 `upload_version`）的 m3u8 / key 无法重建。
 - **生产侧的 CDN-友好 URL**：业务服务器收到 sync payload 后拿到的是 path-only 形态（`Drama/prod/...`），它持有自己的 `MEDIA_BASE_URL`（默认 TOS 直链，可换 CDN 域名）给客户端拼前缀。详见 `docs/business-server-sync-api.md`。
 
 `PUBLIC_BASE_URL` 已废弃；客户端从自己发起请求的 host 拼相对路径即可。
