@@ -3,6 +3,22 @@
 ## Purpose
 TBD - created by archiving change ai-translation-queue. Update Purpose after archive.
 ## Requirements
+### Requirement: Kie GPT-6 Luna translation provider
+
+The system SHALL default `AI_TRANSLATE_MODEL` to `gpt-6-luna` when unset or blank for all translation kinds (drama, tag, actor, subtitle). It SHALL call the configured Kie base URL at `/codex/v1/responses` with Bearer authentication, `model=gpt-6-luna`, `stream=false`, `reasoning.effort=low`, and text messages encoded as `input_text` input items. It SHALL read only assistant `output_text` content from completed responses, ignoring reasoning items. Existing explicit legacy model overrides SHALL retain the `/{model}/v1/chat/completions` protocol.
+
+#### Scenario: Metadata and subtitles use the configured Luna model
+- **WHEN** a worker translates metadata or subtitle cues with `AI_TRANSLATE_MODEL=gpt-6-luna`
+- **THEN** the client uses the Kie Responses endpoint and preserves the existing JSON translation prompts and subtitle count/order validation
+
+#### Scenario: Incomplete output cannot become a successful translation
+- **WHEN** the provider returns an incomplete response/message or no usable assistant text
+- **THEN** the client raises a retryable translation error instead of writing partial results
+
+#### Scenario: Provider errors retain their cause
+- **WHEN** Kie returns a `{code,msg}` or `{error:{code/type,message}}` error envelope, including with HTTP 200
+- **THEN** the client surfaces the provider reason, retries transient rate-limit/server errors, and fails authentication/credit errors without automatic retry
+
 ### Requirement: Per-target-language translation jobs
 
 The system SHALL model AI translation work as durable jobs persisted in SQLite, one job per (target reference, target language). A job SHALL carry: `kind` (one of `drama`, `tag`, `actor`, `subtitle`), the target reference (drama slug; tag/actor slug; or episode id + ep number for subtitles), `source_lang` (required for `subtitle`; the entity's `default_lang` otherwise), exactly one `target_lang`, a `status` (`queued`, `running`, `done`, `failed`), an `attempts` count, and a last `error` message.

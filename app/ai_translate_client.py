@@ -1,15 +1,17 @@
-"""HTTP 客户端 + 提示词封装：调用 kie.ai 风格的 OpenAI 兼容 chat-completions
-端点，对短文本（剧名 / 简介、标签 label、演员 name）做多语言翻译。
+"""HTTP 客户端 + 提示词封装：调用 kie.ai，对短文本（剧名 / 简介、标签 label、
+演员 name）和字幕做多语言翻译。
 
 这一层只负责"拼 prompt / 发请求 / 解析 JSON / 翻译错误"，**不碰 DB**。调用方
 （`app.routers.ai_translate`）拿到 `{lang_code: {field: value}}` 后自行 upsert +
 mark dirty，落进现有 translations 存储与 staging→同步 状态机。
 
-接口形态（kie.ai `gpt-5-2`，同步 chat completions）：
-  POST {base_url}/{model}/v1/chat/completions
+默认接口（kie.ai `gpt-6-luna`，非流式 Responses）：
+  POST {base_url}/codex/v1/responses
   Authorization: Bearer {api_key}
-  body: {"messages": [...], "reasoning_effort": "low"}
-  返回: choices[0].message.content（字符串或 content-part 数组）
+  body: {"model": "gpt-6-luna", "input": [...], "stream": false,
+         "reasoning": {"effort": "low"}}
+  返回: output 中 assistant message 的 output_text 内容。
+显式配置旧模型时保留 /{model}/v1/chat/completions 和 choices 解析。
 
 启动 / 关闭由 `app.main` 的 lifespan 管理，仅当 `settings.ai_translate_enabled`
 为真（即 `AI_TRANSLATE_API_KEY` 已设）时才创建客户端。
@@ -178,15 +180,71 @@ def _parse_json_array(text: str) -> list:
     return obj
 
 
+def _responses_text(data: dict) -> str:
+    """Extract completed assistant text, ignoring reasoning/tool output."""
+    if data.get("status") not in (None, "completed"):
+        raise AITranslateError(
+            f"AI 翻译响应未完成 (status={data['status']}): "
+            f"{data.get('incomplete_details') or data.get('error') or ''}",
+            retryable=True,
+        )
+    output = data.get("output")
+    if not isinstance(output, list):
+        raise AITranslateError("AI 翻译响应缺少 output 数组", retryable=True)
+    parts: list[str] = []
+    for item in output:
+        if (
+            not isinstance(item, dict)
+            or item.get("type") != "message"
+            or item.get("role") != "assistant"
+        ):
+            continue
+        if item.get("status") not in (None, "completed"):
+            raise AITranslateError("AI 翻译返回了未完成的消息", retryable=True)
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "refusal":
+                raise AITranslateError(f"AI 翻译被拒绝：{part.get('refusal', '')}")
+            if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                parts.append(part["text"])
+    text = "".join(parts)
+    if not text.strip():
+        raise AITranslateError("AI 翻译响应缺少可用的 output_text", retryable=True)
+    return text
+
+
 async def _chat(messages: list) -> str:
-    """POST one chat-completion and return the assistant message text.
+    """POST one translation request and return the assistant message text.
 
     Centralizes the kie.ai quirk handling (HTTP-200 `{code,msg}` error envelope,
-    missing `choices`, transport errors) so every caller surfaces the real
+    missing output, transport errors) so every caller surfaces the real
     reason as an AITranslateError instead of an opaque structural error."""
     client = _require_client()
-    body = {"messages": messages, "reasoning_effort": "low"}
-    path = f"/{settings.ai_translate_model}/v1/chat/completions"
+    use_responses = settings.ai_translate_model == "gpt-6-luna"
+    if use_responses:
+        path = "/codex/v1/responses"
+        body = {
+            "model": settings.ai_translate_model,
+            "stream": False,
+            "reasoning": {"effort": "low"},
+            "input": [
+                {
+                    "role": message["role"],
+                    "content": [{
+                        "type": "input_text",
+                        "text": _content_to_text(message["content"]),
+                    }],
+                }
+                for message in messages
+            ],
+        }
+    else:
+        body = {"messages": messages, "reasoning_effort": "low"}
+        path = f"/{settings.ai_translate_model}/v1/chat/completions"
     try:
         resp = await client.post(path, json=body)
     except httpx.HTTPError as e:
@@ -203,22 +261,33 @@ async def _chat(messages: list) -> str:
         ) from e
 
     # kie.ai 即使出错也常返回 HTTP 200，把真实状态塞进 {"code": <非2xx>, "msg": "..."}
-    # 信封里、且没有 "choices"。先识别这种错误信封，把鉴权 / 余额 / 限流 / 长度超限的
-    # 真实原因透出，否则下面取 choices 会抛含糊异常 → 路由 502 无信息。
+    # 信封里。Responses 还支持 {"error": {"code"/"type", "message"}}；
+    # 先识别错误信封，让操作员看到鉴权 / 余额 / 限流的真实原因。
     code = data.get("code") if isinstance(data, dict) else None
     msg = data.get("msg") if isinstance(data, dict) else None
+    error = data.get("error") if isinstance(data, dict) else None
+    if isinstance(error, dict):
+        code = error.get("code") or error.get("type") or code
+        msg = error.get("message") or msg
     if resp.status_code >= 400:
         raise AITranslateError(
             f"AI 翻译服务返回 HTTP {resp.status_code}"
             + (f" (code={code}): {msg}" if msg else f": {(resp.text or '')[:300]}"),
             retryable=(resp.status_code == 429 or resp.status_code >= 500),
         )
+    if error or (msg and "choices" not in data and "output" not in data):
+        raise AITranslateError(
+            f"AI 翻译服务返回错误 (code={code}): {msg or error}",
+            retryable=str(code) in {
+                "429", "500", "502", "503", "504",
+                "rate_limit_exceeded", "server_error",
+            },
+        )
+    if use_responses:
+        if not isinstance(data, dict):
+            raise AITranslateError("AI 翻译响应不是对象", retryable=True)
+        return _responses_text(data)
     if not isinstance(data, dict) or "choices" not in data:
-        if msg:
-            raise AITranslateError(
-                f"AI 翻译服务返回错误 (code={code}): {msg}",
-                retryable=(code == 429),
-            )
         snippet = json.dumps(data, ensure_ascii=False)[:300] if isinstance(data, dict) else str(data)[:300]
         raise AITranslateError(f"AI 翻译响应缺少 choices：{snippet}", retryable=True)
     try:

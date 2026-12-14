@@ -55,12 +55,13 @@ class Settings:
     # consumed by `init_db()` on first boot when the `users` table is empty.
     # Optional here; `init_db()` fails fast if it is needed and unset.
     admin_initial_password: str | None
-    # ai-translate: optional integration with a kie.ai-style OpenAI-compatible
-    # chat-completions endpoint, used to auto-translate drama name / synopsis,
-    # tag labels, and actor names into every registered language. The feature
+    # ai-translate: optional integration with kie.ai, used to auto-translate
+    # drama name / synopsis, tag labels, actor names, and subtitles into every
+    # registered language. The feature
     # is enabled iff `ai_translate_api_key` is set (see `ai_translate_enabled`).
     # `ai_translate_base_url` always has a sane default; `ai_translate_model`
-    # selects the kie.ai market path segment (`/<model>/v1/chat/completions`).
+    # selects the model (gpt-6-luna uses `/codex/v1/responses`; legacy models
+    # use the market path `/<model>/v1/chat/completions`).
     ai_translate_base_url: str
     ai_translate_api_key: str | None
     ai_translate_model: str
@@ -186,7 +187,7 @@ def load_settings() -> Settings:
         os.environ.get("ADMIN_INITIAL_PASSWORD", "123456").strip() or None
     )
 
-    # ai-translate: optional kie.ai-style chat-completions endpoint. The API key
+    # ai-translate: optional kie.ai translation endpoint. The API key
     # is the on/off gate (feature disabled when unset → routes 503, UI buttons
     # hidden). base_url / model have sane defaults; timeout is generous because
     # a single call may translate several fields into many languages at once.
@@ -196,7 +197,7 @@ def load_settings() -> Settings:
     if ai_base.endswith("/"):
         ai_base = ai_base.rstrip("/")
     ai_key = (os.environ.get("AI_TRANSLATE_API_KEY", "") or "").strip() or None
-    ai_model = (os.environ.get("AI_TRANSLATE_MODEL", "gpt-5-2") or "").strip() or "gpt-5-2"
+    ai_model = (os.environ.get("AI_TRANSLATE_MODEL", "gpt-6-luna") or "").strip() or "gpt-6-luna"
     ai_timeout_raw = os.environ.get("AI_TRANSLATE_TIMEOUT", "120").strip()
     try:
         ai_timeout = int(ai_timeout_raw) if ai_timeout_raw else 120
